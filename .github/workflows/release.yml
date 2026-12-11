@@ -1,0 +1,64 @@
+name: Build and release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build Windows executable from source
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = python .github/scripts/package_release.py --version-only
+          if ($LASTEXITCODE -ne 0) { throw 'Reading project version failed.' }
+          if ($env:RELEASE_TAG -and $env:RELEASE_TAG -ne "v$version") { throw 'Tag and build version differ.' }
+          Install-Module ps2exe -RequiredVersion 1.0.17 -Scope CurrentUser -Force -Repository PSGallery
+          New-Item -ItemType Directory -Path release-build -Force | Out-Null
+          Invoke-PS2EXE ./src/MHWilds_Save_Backup_GUI.ps1 './release-build/MHWilds Save Backup GUI.exe' -noConsole -title 'Monster Hunter Wilds - Automated Save Backup' -iconFile ./src/MHWilds.ico -version $version -product 'MHWilds Automated Save Backup GUI' -copyright '(CC0) SavageBulldogOG'
+      - name: Build and verify distribution ZIP
+        run: python .github/scripts/package_release.py --tag "$RELEASE_TAG"
+        shell: bash
+      - name: Keep downloadable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-downloads
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish tagged release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
+            python -c "import json; assert json.load(open('release-state.json'))['isDraft'], 'Already published; push a new version tag.'"
+            gh release upload "$RELEASE_TAG" release-artifacts/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-artifacts/* --verify-tag --draft --title "$RELEASE_TAG" --generate-notes
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false
