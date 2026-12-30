@@ -145,4 +145,4 @@ You may use, modify and redistribute it, including commercially, without an attr
 
 ---
 
-made with ❤️ by SavageBulldogOG
+made with ❤️ by SavageBulldog
